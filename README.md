@@ -1,72 +1,121 @@
 # cloudflare-ufw
-Setup IP Range Cloudflare cho UFW.
 
-### Chuẩn bị
-Kiểm tra UFW để chắc chắn UFW chưa được enabled, chạy lệnh sau.
+Đồng bộ rule **UFW** để chỉ cho phép truy cập đến từ dải IP của **Cloudflare**.
+Dùng khi web server của bạn nằm sau Cloudflare và bạn muốn chặn mọi kết nối
+trực tiếp không đi qua Cloudflare.
 
-```sudo ufw status verbose```
+Script được thiết kế theo hướng **production-grade**:
 
-Nếu kết quả trả về là ```Status: inactive``` thì có thể bỏ qua bước này, nếu không hãy chạy lệnh sau.
+- **Idempotent** — mỗi lần chạy sẽ thay thế đúng các rule do chính nó tạo ra,
+  nên chạy lại định kỳ qua cron mà không bị tích tụ rule rác.
+- **Fail-closed** — nếu không tải được danh sách IP, các rule hiện có được giữ
+  nguyên (không xóa nhầm gây lockout, cũng không để firewall hở).
+- **Validated** — mọi dải IP đều được kiểm tra định dạng CIDR trước khi đưa vào UFW.
 
-```sudo ufw disable```
+---
 
-Chạy lệnh sau để reset UFW rules về mặc định.
+## Yêu cầu
 
-```sudo ufw reset```
+- `bash`, `curl`, `ufw`
+- Quyền `root` (chạy qua `sudo`)
 
-Chạy lệnh sau để thiết lập mặc định chặn kết nối đến và cho phép kết nối đi.
+---
 
-```sudo ufw default deny incoming```  
-```sudo ufw default allow outgoing```
+## Chuẩn bị UFW (chỉ làm một lần)
 
-Để tránh sự cố xảy ra khi thiết lập, hãy thêm 2 lệnh sau trước khi tiếp tục. Đầu tiên là allow localhost.
+> ⚠️ **Quan trọng:** Allow SSH *trước khi* enable firewall để tránh tự khóa
+> mình ra khỏi server.
 
-```sudo ufw allow from 192.168.1.0/24```
+```bash
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow from 192.168.1.0/24   # cho phép LAN nội bộ (đổi theo mạng của bạn)
+sudo ufw allow ssh                   # cho phép SSH
+sudo ufw enable
+```
 
-Tiếp theo là allow SSH.
+Kiểm tra trạng thái bất kỳ lúc nào:
 
-```sudo ufw allow ssh```
+```bash
+sudo ufw status verbose
+```
 
-Bây giờ tới lúc enable firewall, chạy lệnh sau.
+---
 
-```sudo ufw enable```
+## Cài đặt
 
-Bạn sẽ nhận được 1 cảnh báo như sau "command may disrupt existing ssh connections." Đây là điều bình thường vì đã allows SSH, nhập Y để tiếp tục. 
-Để kiểm tra trạng thái UFW, chạy lệnh ```sudo ufw status verbose``` .
+```bash
+curl -sO https://raw.githubusercontent.com/kjvfghkrgs/cloudflare-ufw/master/cloudflare-ufw.sh
+chmod +x cloudflare-ufw.sh
+sudo ./cloudflare-ufw.sh
+```
 
-### Tiến hành cài đặt
+Script sẽ tải dải IPv4 + IPv6 hiện tại của Cloudflare, dọn các rule cũ do nó
+quản lý, rồi cài rule mới và reload UFW.
 
-Mở thư mục /root
+---
 
-```cd /root```
+## Cấu hình
 
-Tự động download, phân quyền và cài đặt
+Tùy chỉnh qua biến môi trường:
 
-```curl -sO https://raw.githubusercontent.com/Paul-Reed/cloudflare-ufw/master/cloudflare-ufw.sh && chmod +x cloudflare-ufw.sh && ./cloudflare-ufw.sh```
+| Biến          | Mặc định           | Mô tả                                       |
+| ------------- | ------------------ | ------------------------------------------- |
+| `CF_PORTS`    | *(tất cả port)*    | Giới hạn theo port, ví dụ `80,443`          |
+| `CF_PROTO`    | `tcp`              | Giao thức                                   |
+| `CF_COMMENT`  | `cloudflare-ufw`   | Nhãn đánh dấu rule do script quản lý         |
+| `CF_IPV4_URL` | URL Cloudflare v4  | Nguồn dải IPv4                               |
+| `CF_IPV6_URL` | URL Cloudflare v6  | Nguồn dải IPv6                               |
 
-Sript này sẽ tự động tải các dải IPv4 và IPv6 hiện tại và cài đặt vào UFW. Để kiểm tra rules đã được added thành công, chạy lệnh ```sudo ufw status verbose```
+Ví dụ — chỉ mở HTTP/HTTPS:
 
-### Lên lịch cập nhật tự động
+```bash
+sudo CF_PORTS=80,443 ./cloudflare-ufw.sh
+```
 
-Cập nhật các dải IP từ Cloudflare hàng tuần. Chạy lệnh sau để mở crontab.
+Xem trợ giúp:
 
-```sudo crontab -e```
+```bash
+./cloudflare-ufw.sh --help
+```
 
-Thêm dòng sau vào
+---
 
-```0 0 * * 1 /root/cloudflare-ufw.sh > /dev/null 2>&1```
+## Tự động cập nhật (cron)
 
-**HOẶC**
+Dải IP Cloudflare thay đổi theo thời gian. Cập nhật hàng tuần:
 
-Nếu sử dụng node-red, chỉ cần thêm add ```sudo /root/cloudflare-ufw.sh``` để 'exec node'  và chạy hàng tuần.
+```bash
+sudo crontab -e
+```
 
-### Các lệnh UFW khác
+Thêm dòng (chạy 0h thứ Hai hằng tuần):
 
-#### Xóa từng rule theo number
-Liệt kê danh sách tất cả các rules hiện tại, chạy lệnh.
-```sudo ufw status numbered```
+```cron
+0 0 * * 1 CF_PORTS=80,443 /root/cloudflare-ufw.sh >/dev/null 2>&1
+```
 
-Xóa rule theo number, ví dụ xóa rule có number bằng 34.
-```sudo ufw delete 34```
+Vì script là idempotent, lần chạy sau sẽ thay thế gọn gàng rule của lần trước.
+
+---
+
+## Các lệnh UFW hữu ích
+
+```bash
+sudo ufw status numbered        # liệt kê rule kèm số thứ tự
+sudo ufw delete 34              # xóa rule theo số
+```
+
+Xóa toàn bộ rule do script này tạo:
+
+```bash
+sudo ufw status numbered | grep '# cloudflare-ufw'
+# rồi ufw delete theo số (từ lớn đến nhỏ)
+```
+
+---
+
+## Ghi nhận
 
 Concept gốc [được phát triển bởi Leow Kah Man](https://www.leowkahman.com/2016/05/02/automate-raspberry-pi-ufw-allow-cloudflare-inbound/).
+Phát hành theo giấy phép [Apache 2.0](LICENSE).
